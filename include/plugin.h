@@ -26,5 +26,7 @@ void init_plugins(void);
 tsh_cmd_fn find_plugin_cmd(const char *name);
 int list_plugins(FILE *out);
 int load_plugin_cmd(const char *path);
+int plugin_cmd_count(void);
+const char *plugin_cmd_name(int i);
 
 #endif

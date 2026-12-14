@@ -1,13 +1,18 @@
 #ifndef BUILTINS_H
 #define BUILTINS_H
 
+typedef int (*builtin_fn)(char **args);
+
+typedef struct {
+    const char *name;
+    builtin_fn fn;
+    const char *usage;
+    const char *desc;
+} builtin_t;
+
+extern const builtin_t builtin_table[];
+
+builtin_fn find_builtin(const char *name);
 int builtin_cd(char **args);
-int builtin_pwd(char **args);
-int builtin_echo(char **args);
-int builtin_clear(char **args);
-int builtin_exit(char **args);
-int builtin_export(char **args);
-int builtin_tsh(char **args);
-int builtin_help(char **args);
 
 #endif

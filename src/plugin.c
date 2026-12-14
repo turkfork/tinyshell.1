@@ -71,11 +71,16 @@ static int load_plugin(const char *path)
 
 void init_plugins(void)
 {
-    const char *home = getenv("HOME");
-    if (!home) return;
-
     char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "%s/.tinyshell/plugins", home);
+    const char *custom = getenv("TSH_PLUGIN_DIR");
+    if (custom && *custom)
+        snprintf(dir, sizeof(dir), "%s", custom);
+    else
+    {
+        const char *home = getenv("HOME");
+        if (!home) return;
+        snprintf(dir, sizeof(dir), "%s/.tinyshell/plugins", home);
+    }
 
     DIR *d = opendir(dir);
     if (!d) return;
@@ -94,11 +99,20 @@ void init_plugins(void)
 #endif
         ) continue;
 
-        char path[PATH_MAX];
+        char path[PATH_MAX + 256];
         snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 
         if (load_plugin(path) == 0)
-            printf("  plugin: loaded %s (%s)\n", plugins[nplugins - 1].name, e->d_name);
+        {
+            if (getenv("TSH_PLUGIN_VERBOSE"))
+                printf("  plugin: loaded %s (%s)\n", plugins[nplugins - 1].name, e->d_name);
+        }
+        else
+        {
+            const char *de = dlerror();
+            fprintf(stderr, "tinyshell: plugin %s failed to load: %s\n", e->d_name,
+                    de ? de : "missing tinyshell_plugin symbol");
+        }
     }
     closedir(d);
 }
@@ -135,4 +149,14 @@ int list_plugins(FILE *out)
 int load_plugin_cmd(const char *path)
 {
     return load_plugin(path);
+}
+
+int plugin_cmd_count(void)
+{
+    return nplugin_cmds;
+}
+
+const char *plugin_cmd_name(int i)
+{
+    return (i >= 0 && i < nplugin_cmds) ? plugin_cmds[i].name : "";
 }

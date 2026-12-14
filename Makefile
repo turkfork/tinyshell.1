@@ -1,23 +1,18 @@
-CC=gcc
-CFLAGS=-Wall -Wextra -Iinclude -g
-LDFLAGS=-ldl
+CC      ?= cc
+CFLAGS  ?= -O2 -g
+CFLAGS  += -Wall -Wextra -Iinclude -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE
+LDFLAGS += -ldl
 
-SRC=src/main.c \
-    src/parser.c \
-    src/executor.c \
-    src/prompt.c \
-    src/builtins.c \
-    src/color.c \
-    src/input.c \
-    src/plugin.c
+SRC = $(wildcard src/*.c)
+OUT = tinyshell
+PREFIX ?= /usr/local
 
-OUT=tinyshell
+all: $(OUT)
 
-all:
+$(OUT): $(SRC) $(wildcard include/*.h)
 	$(CC) $(CFLAGS) $(SRC) $(LDFLAGS) -o $(OUT)
 
-examples/plugins/demo.so: examples/plugins/demo.c
-	mkdir -p examples/plugins
+examples/plugins/demo.so: examples/plugins/demo.c include/plugin.h
 	$(CC) $(CFLAGS) -fPIC -shared $< -o $@
 
 plugins: all examples/plugins/demo.so
@@ -25,9 +20,15 @@ plugins: all examples/plugins/demo.so
 run: all
 	./$(OUT)
 
+test: all
+	./tests/run.sh
+
 install: all
-	cp $(OUT) $(DESTDIR)/usr/local/bin/$(OUT)
-	chmod 755 $(DESTDIR)/usr/local/bin/$(OUT)
+	mkdir -p $(DESTDIR)$(PREFIX)/bin
+	cp $(OUT) $(DESTDIR)$(PREFIX)/bin/$(OUT)
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/$(OUT)
 
 clean:
-	rm -f $(OUT)
+	rm -rf $(OUT) $(OUT).dSYM
+
+.PHONY: all plugins run test install clean

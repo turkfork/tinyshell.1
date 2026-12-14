@@ -10,6 +10,21 @@
 #define C_MAGENTA "\033[35m"
 #define C_CYAN    "\033[36m"
 
-int use_color(void);
+int use_color(void);           /* colors on stdout */
+int use_color_fd(int fd);      /* colors on a given fd */
+
+/*
+ * Turn a color spec like "bold red", "#ff8800", "208", "bg:blue white"
+ * into an escape sequence. Returns "" when colors are off.
+ * Results live in a small ring buffer: use them right away.
+ */
+const char *color_spec(const char *spec);
+const char *color_spec_fd(int fd, const char *spec);
+
+/* color_spec(getenv(var) or dflt) */
+const char *color_env(const char *var, const char *dflt);
+
+const char *c_reset(void);
+const char *c_reset_fd(int fd);
 
 #endif

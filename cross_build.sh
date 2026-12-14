@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SRC="src/main.c src/parser.c src/executor.c src/prompt.c src/builtins.c src/color.c src/input.c src/plugin.c"
-CFLAGS="-Wall -Wextra -Iinclude"
+SRC="$(ls src/*.c | tr '\n' ' ')"
+CFLAGS="-Wall -Wextra -Iinclude -D_DEFAULT_SOURCE"
 LDFLAGS="-ldl"
 OUTDIR="builds"
 JOBS=0

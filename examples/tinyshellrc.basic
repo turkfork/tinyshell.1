@@ -1,22 +1,60 @@
-# TinyShell config file — place at ~/.tinyshellrc
+# TinyShell config file — copy to ~/.tinyshellrc, then run `tsh reload`
+# (or just run `tsh config` to edit it in $EDITOR)
 
-# Add Homebrew and local bin to PATH
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-
-# Common environment variables
+# ── PATH and environment ─────────────────────────────────────────────
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH"
 export EDITOR="vim"
 export PAGER="less"
-export BROWSER="open"
 
-# Python
-export PIP_REQUIRE_VIRTUALENV="true"
+# ── Prompt ────────────────────────────────────────────────────────────
+# Pick a theme (preview them all with `tsh theme`):
+#   default  minimal  arrow  lambda  blocks  time  retro  classic
+export TSH_THEME=default
 
-# Go
-export GOPATH="$HOME/go"
+# ...or build your own (see `help prompt`). This one shows the directory,
+# the git branch (only inside a repo) and a ❯ that turns red on failure:
+# export TSH_PROMPT='{bold blue}\w{reset}\( on {magenta}\g{reset}\)\( {yellow}\d{reset}\) {status}❯{reset} '
 
-# Rust
-export CARGO_HOME="$HOME/.cargo"
-export PATH="$CARGO_HOME/bin:$PATH"
+# Keep only the last 3 directories in \w, show \d for commands over 1s
+# export TSH_PROMPT_DIRTRIM=3
+# export TSH_DURATION_MIN=1000
 
-# Say hello
-echo "Welcome to TinyShell"
+# ── Highlighting colors (see `tsh colors`) ─────────────────────────────
+# export TSH_COLOR_CMD="bold green"
+# export TSH_COLOR_ERR="bold red"
+# export TSH_COLOR_STR="yellow"
+# export TSH_COLOR_SUGGEST="244"
+
+# ── Options (run `set` to list them all) ─────────────────────────────────
+set autocd on          # type a directory name to cd into it
+set autosuggest on     # grey suggestions from history, accept with →
+# set noclobber on     # don't let > overwrite files
+# set title on         # show the directory in the terminal title
+
+# History
+export TSH_HISTSIZE=20000
+
+# ── Aliases ───────────────────────────────────────────────────────────
+alias ll='ls -lah'
+alias la='ls -A'
+alias ..='cd ..'
+alias ...='cd ../..'
+alias gs='git status -sb'
+alias gl='git log --oneline --graph --decorate -20'
+alias sudo='sudo '     # trailing space: aliases work after sudo too
+
+# ── Functions ($1, $2, "$@" and $# are the arguments) ───────────────────
+function mkcd 'mkdir -p "$1" && cd "$1"'
+function up 'cd "$(printf "../%.0s" $(seq 1 ${1:-1}))"'
+function extract '
+  case_file="$1"
+  tar xf "$case_file" 2>/dev/null || unzip "$case_file"
+'
+
+# ── Hooks ──────────────────────────────────────────────────────────────
+# precmd runs before each prompt, preexec before each command ($1 = the line),
+# chpwd after every cd.
+# function chpwd 'ls'
+# function command_not_found_handler 'echo "no such command: $1"; return 127'
+
+echo "Welcome to TinyShell — try: help, tsh theme, help keys"

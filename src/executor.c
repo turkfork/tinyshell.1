@@ -1,200 +1,375 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <sys/wait.h>
 #include <string.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 
 #include "../include/builtins.h"
 #include "../include/command.h"
 #include "../include/color.h"
+#include "../include/complete.h"
+#include "../include/executor.h"
+#include "../include/jobs.h"
 #include "../include/plugin.h"
+#include "../include/shell.h"
+#include "../include/util.h"
 
-typedef struct
+int is_internal(const char *name)
 {
-    char *name;
-    int (*func)(char **);
-} builtin_t;
-
-static builtin_t builtins[] = {
-    {"cd",     builtin_cd},
-    {"pwd",    builtin_pwd},
-    {"echo",   builtin_echo},
-    {"clear",  builtin_clear},
-    {"exit",   builtin_exit},
-    {"export", builtin_export},
-    {"tsh",    builtin_tsh},
-    {"help",   builtin_help},
-    {NULL, NULL}
-};
-
-static int is_builtin(const char *name)
-{
-    for (int i = 0; builtins[i].name != NULL; i++)
-        if (strcmp(name, builtins[i].name) == 0)
-            return 1;
-    return 0;
+    if (!name)
+        return 0;
+    return func_get(name) != NULL || find_builtin(name) != NULL || find_plugin_cmd(name) != NULL;
 }
 
-static int run_builtin(char **args)
+/* Functions win over builtins (use `builtin cd` inside a `cd` function). */
+int run_internal(char **args)
 {
-    for (int i = 0; builtins[i].name != NULL; i++)
-        if (strcmp(args[0], builtins[i].name) == 0)
-            return builtins[i].func(args);
-    return 1;
+    if (func_get(args[0]))
+        return func_call(args[0], args);
+    builtin_fn b = find_builtin(args[0]);
+    if (b)
+        return b(args);
+    tsh_cmd_fn f = find_plugin_cmd(args[0]);
+    if (f)
+        return f(args);
+    return 127;
 }
 
-static int setup_redirects(command_t *cmd)
+int apply_redirs(command_t *cmd)
 {
-    if (cmd->infile)
+    for (int i = 0; i < cmd->nredirs; i++)
     {
-        int fd = open(cmd->infile, O_RDONLY);
-        if (fd < 0)
+        redir_t *r = &cmd->redirs[i];
+        int fd = -1;
+
+        switch (r->type)
         {
-            perror(cmd->infile);
-            return -1;
-        }
-        dup2(fd, STDIN_FILENO);
-        close(fd);
-    }
-
-    if (cmd->outfile)
-    {
-        int flags = O_WRONLY | O_CREAT | (cmd->append ? O_APPEND : O_TRUNC);
-        mode_t mode = 0644;
-        int fd = open(cmd->outfile, flags, mode);
-        if (fd < 0)
-        {
-            perror(cmd->outfile);
-            return -1;
-        }
-        dup2(fd, STDOUT_FILENO);
-        close(fd);
-    }
-
-    return 0;
-}
-
-static int exec_command(command_t *cmd)
-{
-    if (cmd->args == NULL || cmd->args[0] == NULL)
-        return 1;
-
-    signal(SIGINT, SIG_DFL);
-    setup_redirects(cmd);
-
-    if (is_builtin(cmd->args[0]))
-        _exit(run_builtin(cmd->args));
-
-    tsh_cmd_fn pfn = find_plugin_cmd(cmd->args[0]);
-    if (pfn)
-        _exit(pfn(cmd->args));
-
-    execvp(cmd->args[0], cmd->args);
-    fprintf(stderr, "%stinyshell: %s: command not found%s\n",
-            use_color() ? C_RED : "", cmd->args[0],
-            use_color() ? C_RESET : "");
-    _exit(127);
-}
-
-static int spawn_command(command_t *cmd, int in_fd, int out_fd)
-{
-    pid_t pid = fork();
-
-    if (pid < 0)
-    {
-        perror("fork");
-        return -1;
-    }
-
-    if (pid == 0)
-    {
-        if (in_fd != -1)
-        {
-            dup2(in_fd, STDIN_FILENO);
-            close(in_fd);
-        }
-        if (out_fd != -1)
-        {
-            dup2(out_fd, STDOUT_FILENO);
-            close(out_fd);
-        }
-
-        exec_command(cmd);
-    }
-
-    return pid;
-}
-
-int execute_pipeline(pipeline_t *pl)
-{
-    int n = pl->ncommands;
-    if (n == 0) return 0;
-
-    if (n == 1 && !pl->commands[0].background &&
-        !pl->commands[0].infile && !pl->commands[0].outfile)
-    {
-        if (is_builtin(pl->commands[0].args[0]))
-            return run_builtin(pl->commands[0].args);
-        tsh_cmd_fn pfn = find_plugin_cmd(pl->commands[0].args[0]);
-        if (pfn)
-            return pfn(pl->commands[0].args);
-    }
-
-    int in_fd = -1;
-    pid_t *children = malloc(n * sizeof(pid_t));
-    int nchildren = 0;
-
-    for (int i = 0; i < n; i++)
-    {
-        int next_pipe[2] = {-1, -1};
-
-        if (i < n - 1)
-        {
-            if (pipe(next_pipe) < 0)
+            case R_IN:
+                fd = open(r->target, O_RDONLY);
+                break;
+            case R_OUT:
+                if (OPT(OPT_NOCLOBBER))
+                {
+                    struct stat st;
+                    if (stat(r->target, &st) == 0 && S_ISREG(st.st_mode))
+                    {
+                        fprintf(stderr, "tinyshell: %s: file exists (noclobber is on; use >| to overwrite)\n",
+                                r->target);
+                        return -1;
+                    }
+                }
+                fd = open(r->target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                break;
+            case R_CLOBBER:
+                fd = open(r->target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                break;
+            case R_APPEND:
+                fd = open(r->target, O_WRONLY | O_CREAT | O_APPEND, 0644);
+                break;
+            case R_DUP:
+                if (r->dupfd < 0)
+                {
+                    close(r->fd);
+                    continue;
+                }
+                if (fcntl(r->dupfd, F_GETFD) < 0)
+                {
+                    fprintf(stderr, "tinyshell: %d: bad file descriptor\n", r->dupfd);
+                    return -1;
+                }
+                if (r->dupfd != r->fd && dup2(r->dupfd, r->fd) < 0)
+                {
+                    perror("tinyshell: dup2");
+                    return -1;
+                }
+                continue;
+            case R_HERESTR:
             {
-                perror("pipe");
+                int p[2];
+                if (pipe(p) < 0)
+                {
+                    perror("tinyshell: pipe");
+                    return -1;
+                }
+                write_all(p[1], r->target, strlen(r->target));
+                write_all(p[1], "\n", 1);
+                close(p[1]);
+                fd = p[0];
                 break;
             }
         }
 
-        int out_fd = (i < n - 1) ? next_pipe[1] : -1;
-        pid_t pid = spawn_command(&pl->commands[i], in_fd, out_fd);
-
-        if (pid > 0)
-            children[nchildren++] = pid;
-
-        if (in_fd != -1)
-            close(in_fd);
-
-        if (out_fd != -1)
-            close(out_fd);
-
-        in_fd = (i < n - 1) ? next_pipe[0] : -1;
+        if (fd < 0)
+        {
+            fprintf(stderr, "%stinyshell: %s: %s%s\n", color_spec_fd(2, "red"),
+                    r->target, strerror(errno), c_reset_fd(2));
+            return -1;
+        }
+        if (fd != r->fd)
+        {
+            dup2(fd, r->fd);
+            close(fd);
+        }
     }
+    return 0;
+}
 
-    if (in_fd != -1)
-        close(in_fd);
+static void set_assign(const char *a)
+{
+    const char *eq = strchr(a, '=');
+    if (!eq)
+        return;
+    char *name = xstrndup(a, (size_t)(eq - a));
+    setenv(name, eq + 1, 1);
+    free(name);
+}
 
-    int last_status = 0;
+/* Builtins, functions and plugins run inside the shell when they're alone. */
+static int run_in_process(command_t *c)
+{
+    int saved[3] = {-1, -1, -1};
+    fflush(stdout);
+    fflush(stderr);
+    if (c->nredirs)
+        for (int i = 0; i < 3; i++)
+            saved[i] = fcntl(i, F_DUPFD_CLOEXEC, 10);
 
-    if (pl->commands[0].background)
+    int status;
+    if (apply_redirs(c) < 0)
+        status = 1;
+    else if (!c->args[0])
     {
-        if (nchildren > 0)
-            printf("[%d] %d\n", nchildren, children[nchildren - 1]);
+        for (int i = 0; c->assigns[i]; i++)
+            set_assign(c->assigns[i]);
+        status = 0;
     }
     else
     {
-        for (int i = 0; i < nchildren; i++)
+        int na = 0;
+        while (c->assigns[na])
+            na++;
+        char **names = xmalloc((size_t)(na + 1) * sizeof(char *));
+        char **olds = xmalloc((size_t)(na + 1) * sizeof(char *));
+        for (int i = 0; i < na; i++)
         {
-            int status;
-            waitpid(children[i], &status, 0);
-            if (i == nchildren - 1)
-                last_status = WEXITSTATUS(status);
+            const char *eq = strchr(c->assigns[i], '=');
+            names[i] = xstrndup(c->assigns[i], (size_t)(eq - c->assigns[i]));
+            const char *old = getenv(names[i]);
+            olds[i] = old ? xstrdup(old) : NULL;
+            setenv(names[i], eq + 1, 1);
         }
+
+        status = run_internal(c->args);
+
+        for (int i = na - 1; i >= 0; i--)
+        {
+            if (olds[i])
+                setenv(names[i], olds[i], 1);
+            else
+                unsetenv(names[i]);
+            free(names[i]);
+            free(olds[i]);
+        }
+        free(names);
+        free(olds);
     }
 
-    free(children);
-    return last_status;
+    fflush(stdout);
+    fflush(stderr);
+    for (int i = 0; i < 3; i++)
+        if (saved[i] >= 0)
+        {
+            dup2(saved[i], i);
+            close(saved[i]);
+        }
+    return status;
+}
+
+static void child_signals_default(void)
+{
+    signal(SIGINT, SIG_DFL);
+    signal(SIGQUIT, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
+    signal(SIGTTIN, SIG_DFL);
+    signal(SIGTTOU, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGWINCH, SIG_DFL);
+}
+
+static void exec_child(command_t *c)
+{
+    if (apply_redirs(c) < 0)
+        _exit(1);
+    for (int i = 0; c->assigns[i]; i++)
+        set_assign(c->assigns[i]);
+    if (c->subshell)
+    {
+        int st = run_line(c->subshell);
+        fflush(stdout);
+        fflush(stderr);
+        _exit(st);
+    }
+    if (!c->args[0])
+        _exit(0);
+
+    if (is_internal(c->args[0]))
+    {
+        int st = run_internal(c->args);
+        fflush(stdout);
+        fflush(stderr);
+        _exit(st);
+    }
+
+    execvp(c->args[0], c->args);
+    int err = errno;
+    const char *name = c->args[0];
+
+    if (err == ENOENT && !strchr(name, '/'))
+    {
+        if (func_get("command_not_found_handler"))
+        {
+            int n = 0;
+            while (c->args[n])
+                n++;
+            char **na = xmalloc((size_t)(n + 2) * sizeof(char *));
+            na[0] = "command_not_found_handler";
+            for (int i = 0; i <= n; i++)
+                na[i + 1] = c->args[i];
+            int st = func_call(na[0], na);
+            fflush(stdout);
+            _exit(st);
+        }
+
+        char *sug = suggest_command(name);
+        fprintf(stderr, "%stinyshell: %s: command not found%s", color_spec_fd(2, "red"), name, c_reset_fd(2));
+        if (sug)
+            fprintf(stderr, " (did you mean %s%s%s?)", color_spec_fd(2, "bold"), sug, c_reset_fd(2));
+        fprintf(stderr, "\n");
+        free(sug);
+        _exit(127);
+    }
+
+    if (err == ENOEXEC)
+    {
+        /* a script without #! — run it with ourselves */
+        _exit(run_file(name, c->args));
+    }
+
+    struct stat st;
+    if (err == EACCES && stat(name, &st) == 0 && S_ISDIR(st.st_mode))
+        fprintf(stderr, "%stinyshell: %s: is a directory%s\n", color_spec_fd(2, "red"), name, c_reset_fd(2));
+    else
+        fprintf(stderr, "%stinyshell: %s: %s%s\n", color_spec_fd(2, "red"), name, strerror(err), c_reset_fd(2));
+    _exit(err == ENOENT ? 127 : 126);
+}
+
+int execute_pipeline(pipeline_t *pl, int bg, const char *text)
+{
+    int n = pl->ncommands;
+    if (n == 0)
+        return 0;
+
+    if (n == 1 && !bg)
+    {
+        command_t *c = &pl->commands[0];
+        if (!c->subshell && (!c->args[0] || is_internal(c->args[0])))
+            return run_in_process(c);
+    }
+
+    pid_t pgid = 0;
+    pid_t *pids = xmalloc((size_t)n * sizeof(pid_t));
+    int npids = 0;
+    int in_fd = -1;
+
+    fflush(stdout);
+    fflush(stderr);
+
+    for (int i = 0; i < n; i++)
+    {
+        int pfd[2] = {-1, -1};
+        if (i < n - 1 && pipe(pfd) < 0)
+        {
+            perror("tinyshell: pipe");
+            break;
+        }
+
+        pid_t pid = fork();
+        if (pid < 0)
+        {
+            perror("tinyshell: fork");
+            if (pfd[0] >= 0)
+            {
+                close(pfd[0]);
+                close(pfd[1]);
+            }
+            break;
+        }
+
+        if (pid == 0)
+        {
+            if (sh.interactive)
+            {
+                pid_t me = getpid();
+                if (pgid == 0)
+                    pgid = me;
+                setpgid(me, pgid);
+                if (!bg)
+                    tcsetpgrp(STDIN_FILENO, pgid);
+            }
+            sh.interactive = 0;
+            child_signals_default();
+
+            if (in_fd != -1)
+            {
+                dup2(in_fd, STDIN_FILENO);
+                close(in_fd);
+            }
+            if (pfd[1] != -1)
+            {
+                dup2(pfd[1], STDOUT_FILENO);
+                close(pfd[1]);
+                close(pfd[0]);
+            }
+            exec_child(&pl->commands[i]);
+        }
+
+        if (sh.interactive)
+        {
+            if (pgid == 0)
+                pgid = pid;
+            setpgid(pid, pgid);
+        }
+        pids[npids++] = pid;
+
+        if (in_fd != -1)
+            close(in_fd);
+        if (pfd[1] != -1)
+            close(pfd[1]);
+        in_fd = pfd[0];
+    }
+    if (in_fd != -1)
+        close(in_fd);
+
+    if (npids == 0)
+    {
+        free(pids);
+        return 1;
+    }
+
+    job_t *j = job_add(pgid ? pgid : pids[0], pids, npids, text, bg);
+    pid_t last = pids[npids - 1];
+    free(pids);
+
+    if (bg)
+    {
+        sh.last_bg_pid = last;
+        if (sh.interactive)
+            fprintf(stderr, "[%d] %d\n", job_id(j), (int)last);
+        return 0;
+    }
+    return job_wait_fg(j);
 }
